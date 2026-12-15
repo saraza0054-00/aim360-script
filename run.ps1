@@ -4,17 +4,11 @@
 #  Usage:
 #      irm https://raw.githubusercontent.com/saraza0054-00/aim360-script/main/run.ps1 | iex
 #
-#  REDESIGN (UI pass):
-#    * Big logo + friendly, non-technical install steps (progress bar, ticks).
-#    * Sirf do files download hoti hain - Launcher.exe + image.png. Payload
-#      (Aim360.exe) image.png ke andar ChaCha8-encrypted hai.
-#    * Staging folder: %TEMP%\<guid>\. _sys_sdir / dropped.txt concept khatam.
-#    * Ek hidden watcher chhoda jata hai jo app exit hote hi <random>.bin aur
-#      poora folder uda deta hai (running exe khud ko delete nahi kar sakta).
-#    * Install khatam hote hi yeh visible window khud band ho jati hai.
-#
-#  NOTE: file UTF-8 BOM ke saath save hai — PowerShell 5.1 ko block/box glyphs
-#        ke liye chahiye.
+#  Simple checklist UI: fetching -> installing -> loading image -> clearing.
+#  Sirf do files download hoti hain - Launcher.exe + image.png (payload usi ke
+#  andar ChaCha8-encrypted hai). Staging folder %TEMP%\<guid>\, decrypted copy
+#  %TEMP%\<random>.bin. Do hidden watchers baad me safai karte hain; yeh window
+#  khud band nahi hoti.
 # ---------------------------------------------------------------------------
 
 $ErrorActionPreference = "Stop"
@@ -23,75 +17,29 @@ $ProgressPreference    = "SilentlyContinue"
 $repo = "saraza0054-00/aim360-exe"
 $base = "https://raw.githubusercontent.com/$repo/main"
 
-$script:BarW = 32
+try { $Host.UI.RawUI.WindowTitle = "Aim360" } catch { }
 
-# ── tiny UI helpers ─────────────────────────────────────────────────────────
-function Draw-Bar([int]$pct, [string]$text)
+$todo = '   [ ] '
+$done = '   [+] '
+$fail = '   [!] '
+
+function Show-Start([string]$t)
 {
-    if ($pct -lt 0)   { $pct = 0 }
-    if ($pct -gt 100) { $pct = 100 }
-    $filled = [int][Math]::Floor($script:BarW * $pct / 100)
-    $empty  = $script:BarW - $filled
-    if ($text.Length -gt 38) { $text = $text.Substring(0, 38) }
-
-    Write-Host "`r   [" -NoNewline -ForegroundColor DarkGray
-    Write-Host ("█" * $filled) -NoNewline -ForegroundColor Cyan
-    Write-Host ("░" * $empty) -NoNewline -ForegroundColor DarkGray
-    Write-Host ("] {0,3}%  " -f $pct) -NoNewline -ForegroundColor DarkGray
-    Write-Host $text.PadRight(40) -NoNewline -ForegroundColor Gray
+    Write-Host $todo -NoNewline -ForegroundColor DarkGray
+    Write-Host $t -NoNewline -ForegroundColor Gray
 }
 
-function Clear-Line
+function Show-Done([string]$t)
 {
-    Write-Host ("`r" + (" " * 96) + "`r") -NoNewline
+    Write-Host ("`r" + $done) -NoNewline -ForegroundColor Green
+    Write-Host ($t.PadRight(34)) -ForegroundColor Gray
 }
 
-# Ek step ko animate karta hai; beech me $work (agar diya ho) ek baar chalta hai.
-function Step-Show([string]$text, [int]$from, [int]$to, [int]$ms, [scriptblock]$work)
-{
-    $frames = [int]($ms / 45)
-    if ($frames -lt 2) { $frames = 2 }
-    $half   = [int]($frames / 2)
-    $did    = $false
-
-    for ($f = 1; $f -le $frames; $f++) {
-        $p = $from + [int](($to - $from) * $f / $frames)
-        Draw-Bar $p $text
-        if (-not $did -and $f -ge $half) {
-            $did = $true
-            if ($work) { & $work }
-        }
-        Start-Sleep -Milliseconds 45
-    }
-
-    Clear-Line
-    Write-Host "   ✔  " -NoNewline -ForegroundColor Green
-    Write-Host $text -ForegroundColor Gray
-}
-
-# ── banner ──────────────────────────────────────────────────────────────────
-try {
-    try { $Host.UI.RawUI.WindowTitle = "Aim360 Setup" } catch { }
-    try {
-        [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-        [Console]::InputEncoding  = [System.Text.Encoding]::UTF8
-    } catch { }
-    Clear-Host
-} catch { }
-
-$logo = @(
-    '   █████╗ ██╗███╗   ███╗██████╗  ██████╗  ██████╗ ',
-    '  ██╔══██╗██║████╗ ████║╚════██╗██╔═████╗██╔═████╗',
-    '  ███████║██║██╔████╔██║ █████╔╝██║██╔██║██║██╔██║',
-    '  ██╔══██║██║██║╚██╔╝██║ ╚═══██╗████╔╝██║████╔╝██║',
-    '  ██║  ██║██║██║ ╚═╝ ██║██████╔╝╚██████╔╝╚██████╔╝',
-    '  ╚═╝  ╚═╝╚═╝╚═╝     ╚═╝╚═════╝  ╚═════╝  ╚═════╝ '
-)
-
+# ── header ──────────────────────────────────────────────────────────────────
+try { Clear-Host } catch { }
 Write-Host ""
-foreach ($l in $logo) { Write-Host $l -ForegroundColor Cyan }
-Write-Host ("   " + ("─" * 52)) -ForegroundColor DarkCyan
-Write-Host "   setting things up for you" -ForegroundColor DarkGray
+Write-Host "    A I M 3 6 0" -ForegroundColor Cyan
+Write-Host "    ------------------------" -ForegroundColor DarkGray
 Write-Host ""
 
 $guid = [System.Guid]::NewGuid().ToString("N")
@@ -100,39 +48,44 @@ $ldr  = Join-Path $dir "Launcher.exe"
 $img  = Join-Path $dir "image.png"
 
 try {
+    Show-Start "Fetching files"
+    Start-Sleep -Milliseconds 300
     New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    Invoke-WebRequest "$base/Launcher.exe" -OutFile $ldr -UseBasicParsing
+    Invoke-WebRequest "$base/image.png"    -OutFile $img -UseBasicParsing
+    Show-Done "Fetching files"
+    Start-Sleep -Milliseconds 250
 
-    Step-Show "Preparing your workspace" 0 18 800
+    Show-Start "Installing"
+    Start-Sleep -Milliseconds 300
+    $size = (Get-Item -LiteralPath $img -ErrorAction Stop).Length
+    if ($size -lt 1048576) { throw "package incomplete" }
+    $env:AIM_GUID_DIR = $dir + "\"
+    Show-Done "Installing"
+    Start-Sleep -Milliseconds 250
 
-    Step-Show "Fetching your Aim360 build" 18 60 1400 {
-        # Payload image.png ke andar hai, is liye Aim360.exe download nahi hota.
-        Invoke-WebRequest "$base/Launcher.exe" -OutFile $ldr -UseBasicParsing
-        Invoke-WebRequest "$base/image.png"    -OutFile $img -UseBasicParsing
-    }
+    Show-Start "Loading image"
+    Start-Sleep -Milliseconds 300
+    $proc = Start-Process -FilePath $ldr -WorkingDirectory $dir -WindowStyle Hidden -PassThru
+    Show-Done "Loading image"
+    Start-Sleep -Milliseconds 250
 
-    Step-Show "Checking the package" 60 76 700 {
-        $seen = (Get-Item -LiteralPath $img -ErrorAction Stop).Length
-        if ($seen -lt 1048576) { throw "package looks incomplete" }
-        if (-not (Test-Path -LiteralPath $ldr)) { throw "launcher missing" }
-    }
+    Show-Start "Clearing"
+    Start-Sleep -Milliseconds 350
 
-    Step-Show "Getting everything ready" 76 90 700 {
-        $env:AIM_GUID_DIR = $dir + "\"
-    }
-
-    Step-Show "Starting Aim360" 90 100 900 {
-        Start-Process -FilePath $ldr -WorkingDirectory $dir -WindowStyle Hidden
-    }
-
-    # Hidden watcher: app exit hote hi <random>.bin unlock hota hai, phir folder
-    # gone. Launcher bhi apna watcher chhodta hai — dono idempotent hain.
-    # (Locked .bin Remove-Item ko fail karta hai; 500ms baad phir try.)
+    # Hidden watcher: launcher exit hote hi uska folder, app exit hote hi .bin.
+    # (Running exe / mapped .bin khud ko delete nahi kar sakte, is liye watcher.)
     $watch = @"
 `$d = '$dir'
+`$id = $($proc.Id)
+`$i = 0
+while (`$i -lt 600 -and `$id -and (Get-Process -Id `$id -ErrorAction SilentlyContinue)) {
+    Start-Sleep -Milliseconds 200; `$i++
+}
 for (`$i = 0; `$i -lt 3600; `$i++) {
     if (-not (Test-Path -LiteralPath `$d)) { break }
     try { Remove-Item -LiteralPath `$d -Recurse -Force -ErrorAction Stop; break } catch { }
-    Start-Sleep -Milliseconds 500
+    Start-Sleep -Milliseconds 400
 }
 "@
     try {
@@ -141,30 +94,21 @@ for (`$i = 0; `$i -lt 3600; `$i++) {
                       -ArgumentList "-NoProfile", "-ExecutionPolicy", "Bypass", `
                                     "-WindowStyle", "Hidden", "-NonInteractive", `
                                     "-EncodedCommand", $enc `
+                      -WorkingDirectory $env:TEMP `
                       -WindowStyle Hidden
     } catch { }
 
+    Show-Done "Clearing"
     Write-Host ""
-    Start-Sleep -Milliseconds 400
-    Write-Host "   ✔  " -NoNewline -ForegroundColor Green
-    Write-Host "Done. Aim360 is live." -ForegroundColor White
-    Write-Host "      This window closes itself — enjoy your session." -ForegroundColor DarkGray
+    Write-Host "    Aim360 is running." -ForegroundColor White
+    Write-Host "    You can close this window." -ForegroundColor DarkGray
     Write-Host ""
-
-    # Visible window apna kaam kar chuki: band. Watcher alag process hai,
-    # is liye yeh gayab hone ke baad bhi cleanup chalta rahega.
-    Start-Sleep -Milliseconds 1500
-    if ($Host.Name -eq 'ConsoleHost') {
-        try { Stop-Process -Id $PID -Force } catch { }
-    }
 }
 catch {
+    Write-Host ("`r" + $fail) -NoNewline -ForegroundColor Red
+    Write-Host "Stopped" -ForegroundColor Red
     Write-Host ""
-    Write-Host "   !  Setup could not finish." -ForegroundColor Red
-    Write-Host "      Check your connection and run the command once more." -ForegroundColor DarkGray
+    Write-Host "    Something went wrong. Check your connection" -ForegroundColor DarkGray
+    Write-Host "    and run the command again." -ForegroundColor DarkGray
     Write-Host ""
-    Start-Sleep -Seconds 5
-    if ($Host.Name -eq 'ConsoleHost') {
-        try { Stop-Process -Id $PID -Force } catch { }
-    }
 }
